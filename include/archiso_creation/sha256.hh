@@ -1,4 +1,4 @@
-// SHA-256 (FIPS 180-4), no dependency.
+// SHA-256 (FIPS 180-4): thin wrapper over arc::sha256 of src_ArchiveEngine.
 #pragma once
 
 #include <filesystem>

@@ -1,39 +1,57 @@
 \documentclass[11pt,a4paper]{article}
 \usepackage[T1]{fontenc}\usepackage{lmodern}\usepackage[margin=2.2cm]{geometry}\usepackage{enumitem}
 \newcommand{\code}[1]{\texttt{#1}}
-\title{ArchIsoBuilder --- essence}\author{src\_ArchIsoBuilder}\date{2026-12-26}
+\title{ArchIsoBuilder --- essence}\author{src\_ArchIsoBuilder}\date{2026-12-27}
 \begin{document}\maketitle
 \section{What the project is for}
 Render an archiso profile (Minerva media live ISO) from a declarative TOML profile plus a set of live-system assets, check it, build the ISO, verify it and burn it to a USB disk. A big project that wants to produce such an ISO embeds this repository; it does not need a command line or a window.
 
 \section{What is inside (the essential part)}
 \begin{itemize}[nosep]
-\item \code{src/archiso\_creation/} (Python, no third-party dependency, Python 3.11+): \code{model.py} (data classes Profile/Machine), \code{profiles.py} (TOML loading, profile lookup), \code{render.py} (writes the archiso profile, \code{airootfs}, boot menus), \code{build.py} (toolchain lookup, \code{mkarchiso} execution), \code{checks.py} (doctor, validation of a rendered profile), \code{verify.py} (inspection of a built ISO), \code{usb.py} (list and burn disks), \code{util.py}.
+\item A C++20 library with no third-party dependency (C++ standard library and POSIX only), \code{CMakeLists.txt} at the top (standalone: \code{cmake -S src\_ArchIsoBuilder -B build}; target \code{archiso\_creation\_core}), headers in \code{include/archiso\_creation/}, sources in \code{src/}. It replaces the Python package \code{archiso\_creation} one to one:
+  \begin{itemize}[nosep]
+  \item \code{model}, \code{profiles} (TOML profile and machine loading, profile lookup), \code{toml} (the TOML subset the profiles use), \code{json} (reader and writer that reproduce Python's \code{json} messages and layout), \code{pycompat}, \code{sha256}, \code{util}: the pure logic.
+  \item \code{render}: writes the archiso profile (\code{profiledef.sh}, package list, \code{pacman.conf}, \code{airootfs}, Sway configurations, user skeleton, boot entries) and the source snapshot with its \code{MANIFEST.json}.
+  \item \code{checks} (\code{doctor}, \code{validate\_rendered}), \code{build} (toolchain lookup, \code{mkarchiso} run, checksum and manifest), \code{verify} (inspection of a built ISO), \code{usb} (list and burn disks).
+  \item \code{services}: the interfaces through which the core touches the real system (see below).
+  \end{itemize}
 \item \code{profiles/} (\code{videos.toml}, \code{machines/*.toml}): the data that defines what an ISO contains. Without it the core renders nothing.
 \item \code{assets/live/}: the files copied verbatim into the live system (configs, hooks, the \code{minerva-*} helper scripts that run INSIDE the ISO). They are payload data, not development scripts, so they stay.
 \item \code{LICENSE}, this file.
 \end{itemize}
 
+\section{The system boundary: Services}
+Every effect on the real system goes through \code{aic::Services}: a \code{CommandRunner} (run or stream an external program: \code{mkarchiso}, \code{xorriso}, \code{unsquashfs}, \code{bash -n}, \code{sway --validate}, \code{cc}, \code{git}, \code{lsblk}, \code{dd}, \code{sudo}, \code{sync}), a \code{Host} (environment, \code{PATH} lookup, \code{euid}, free disk space, clock, working directory, block-device test) and the three text streams (what the Python printed and read). \code{real\_services()} gives the real ones; a test passes fakes, so no test ever starts \code{mkarchiso}, \code{pacman}, \code{sudo}, \code{dd} or touches a real disk. The renderer writes its files with \code{std::filesystem} (the tests inspect them in a temporary folder). Nothing in the core executes a program by itself: it only asks the \code{CommandRunner}.
+
 \section{What is deliberately outside, and why}
 \begin{itemize}[nosep]
-\item The command line (\code{iso.py}, \code{cli.py}), the GTK front end (\code{iso-gui.py}, \code{gui.py}, \code{guimodel.py}) and \code{pyproject.toml} (console-script packaging): developer front ends and packaging; moved to \code{test\_ArchIsoBuilder/tools} and \code{test\_ArchIsoBuilder/packaging}. They only drive the core.
-\item Tests, manual, README, agent notes: \code{test\_} and \code{doc\_}.
-\item \code{build/}, \code{out/}, caches, \code{\_\_pycache\_\_}: build output, ignored.
+\item The Python implementation: it is the oracle of the conformance tests and lives in \code{test\_ArchIsoBuilder/reference\_python/} (moved from here with its history kept in this repository). Python is not allowed in an essential repository.
+\item The developer front ends, all Python, in \code{test\_ArchIsoBuilder}: \code{tools/iso.py} (command line), \code{tools/iso-gui.py} (GTK window) and the package \code{tools/archiso\_frontends/} (\code{cli.py}, \code{gui.py}, \code{guimodel.py}), plus \code{packaging/pyproject.toml}. They still drive the PYTHON reference core, not the C++ one; porting them is not part of the essential code. A public application, if one is ever written, would be a platform repo that calls this library.
+\item Tests, the fixtures, the manual, the README, agent notes: \code{test\_} and \code{doc\_}.
+\item \code{build/}, \code{out/}, caches: build output, ignored by git.
 \end{itemize}
 
-\section{External requirements of the core}
-An archiso toolchain (\code{/usr/share/archiso} or a root passed explicitly), the profile's \code{source} folder (the \code{14ARP10} desktop configuration, or \code{\$MINERVA\_SOURCE}), and the \code{badged} binary of \code{ownAurRepos}. Rendering writes the pacman package cache under \code{<src\_ArchIsoBuilder>/build/cache} (ignored by git).
+\section{What each consumer must provide}
+A C++20 compiler and a POSIX system (Linux; the product itself is an Arch Linux ISO). At run time: an archiso toolchain (\code{/usr/share/archiso} or a root passed explicitly), the profile's \code{source} folder (the \code{14ARP10} desktop configuration, or \code{\$MINERVA\_SOURCE}) and the \code{badged} binary of \code{ownAurRepos}. Rendering writes the pacman package cache under \code{<repo\_root>/build/cache} (ignored by git). No platform glue, no platform repo.
 
 \section{How to embed}
-Put \code{src\_ArchIsoBuilder/src} on \code{sys.path}, \code{import archiso\_creation}; call \code{find\_profile(repo\_root, name)}, \code{load\_profile}, \code{render}, \code{validate\_rendered}, \code{build\_iso}. \code{repo\_root} is the folder that contains \code{profiles/} and \code{assets/} (this repository). See \code{test\_ArchIsoBuilder/tools/archiso\_frontends/cli.py} for the reference sequence.
-
-\section{Platform repos}
-None. This is a developer tool for Arch Linux only; there is no public application, so no \code{src\_linux\_ArchIsoBuilder}.
+Add this folder with \code{add\_subdirectory} (or build it and link \code{archiso\_creation\_core}) and include \code{archiso\_creation/archiso\_creation.hh}:
+\begin{verbatim}
+aic::Services sv = aic::real_services();
+auto file = aic::find_profile(repo_root, "videos");
+aic::Profile p = aic::load_profile(file, std::nullopt, sv.host);
+auto toolchain = aic::find_toolchain(sv.host, repo_root, std::nullopt);
+auto dir = aic::render(sv, p, build_dir, aic::toolchain_share(toolchain));
+auto checks = aic::validate_rendered(sv, p, dir);
+auto iso = aic::build_iso(sv, p, dir, build_dir, out_dir, toolchain);
+\end{verbatim}
+\code{repo\_root} is the folder that contains \code{profiles/} and \code{assets/} (this repository). Failures are \code{aic::Error} exceptions that carry the name of the Python exception class the original raised. The commented reference sequence of a front end is \code{test\_ArchIsoBuilder/tools/archiso\_frontends/cli.py}.
 
 \section{Decisions}
 \begin{itemize}[nosep]
-\item The core is separable (the front ends import it, never the other way round), so it is kept and the front ends moved. The package was split across repos: \code{archiso\_creation} (core, src) and \code{archiso\_frontends} (test).
-\item Front ends keep writing \code{build/} and \code{out/} next to the profiles (in this repo, ignored) to preserve the old behaviour.
-\item Port to C++: not done now. Proposal: the core is ordinary file rendering plus subprocess orchestration; a C++ port would be feasible but low value (it only calls \code{mkarchiso}); the TOML reader would need a bundled library. Left to the author.
+\item 2026-12-26: the core is separable (the front ends import it, never the other way round), so it is kept and the front ends moved to \code{test\_}.
+\item 2026-12-27: the core is ported to C++ (about 3,700 lines against 1,463 of Python; the TOML, JSON, SHA-256 and Python text semantics are written here because the standard library has none). The behaviour is defined by the Python original, kept as the oracle. \code{test\_ArchIsoBuilder} runs both implementations on offline fixtures and requires the same stdout, stderr, commands that would have run, returned data and generated files, byte for byte (246 scenarios).
+\item Front ends keep writing \code{build/} and \code{out/} next to the profiles (in this repository, ignored) to preserve the old behaviour.
+\item Nothing of the Python core is left unported. Differences from the oracle, all documented in \code{doc\_ArchIsoBuilder/PORTADO.tex}: the TOML reader accepts only the subset the profiles use (no tables, dotted keys, inline tables or dates: a clear \code{TOMLDecodeError}); integers are 64-bit; leaked-secret files and leftover pacman hooks are reported in sorted order (Python used directory order); of several ISOs with equal modification time the first by name wins; special files (FIFOs, sockets) in the archiso baseline are skipped by the tree copy; text read from child processes is not UTF-8 validated.
 \end{itemize}
 \end{document}
